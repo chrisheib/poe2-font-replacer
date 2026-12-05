@@ -1,0 +1,12 @@
+[package]
+name = "poe2-font"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "AGPL-3.0-only"
+description = "Prepare a Kanit UI font bundle for a local Path of Exile 2 installation"
+readme = "README.md"
+
+[dependencies]
+anyhow = "1"
+oozextract = "0.5.7"
