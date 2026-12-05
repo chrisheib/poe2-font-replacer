@@ -27,7 +27,14 @@ impl std::fmt::Display for AppearsPatched {
 
 impl std::error::Error for AppearsPatched {}
 
-fn patch_xml(bytes: &[u8]) -> Result<Vec<u8>> {
+fn patch_xml(bytes: &[u8], font: &str) -> Result<Vec<u8>> {
+    ensure!(
+        !font.is_empty()
+            && !font
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '"' | '<' | '>' | '&')),
+        "invalid font family name"
+    );
     ensure!(
         bytes.starts_with(&[0xff, 0xfe]) && bytes.len().is_multiple_of(2),
         "unexpected XML encoding"
@@ -47,9 +54,11 @@ fn patch_xml(bytes: &[u8]) -> Result<Vec<u8>> {
             if line.contains("typeface=\"Kanit\"") {
                 existing_kanit += 1;
             }
+            let target = format!("typeface=\"{font}\"");
             let updated = line
-                .replace("typeface=\"Fontin Smallcaps\"", "typeface=\"Kanit\"")
-                .replace("typeface=\"Fontin\"", "typeface=\"Kanit\"");
+                .replace("typeface=\"Fontin Smallcaps\"", &target)
+                .replace("typeface=\"Fontin\"", &target)
+                .replace("typeface=\"Kanit\"", &target);
             if updated != line {
                 changed += 1;
             }
@@ -58,14 +67,35 @@ fn patch_xml(bytes: &[u8]) -> Result<Vec<u8>> {
             edited.push_str(line);
         }
     }
-    if changed == 0 && existing_kanit == EXPECTED_CHANGES && xml.contains("</Props>") {
+    if font == "Kanit"
+        && changed == 0
+        && existing_kanit == EXPECTED_CHANGES
+        && xml.contains("</Props>")
+    {
         return Err(AppearsPatched.into());
     }
     ensure!(
         changed == EXPECTED_CHANGES,
         "unexpected number of affected font definitions: {changed} (expected {EXPECTED_CHANGES}); the bundle may already be patched or from an unsupported version"
     );
-    let edited_units = edited.encode_utf16().count();
+    let mut edited_units = edited.encode_utf16().count();
+    if edited_units > units.len() {
+        let mut excess = edited_units - units.len();
+        let mut compacted = String::new();
+        for line in edited.split_inclusive('\n') {
+            let indentation = line.len() - line.trim_start_matches([' ', '\t']).len();
+            let trimmed = &line[indentation..];
+            let removed = if trimmed.starts_with("<Font ") || trimmed.starts_with("</Props>") {
+                indentation.min(excess)
+            } else {
+                0
+            };
+            compacted.push_str(&line[removed..]);
+            excess -= removed;
+        }
+        edited = compacted;
+        edited_units = edited.encode_utf16().count();
+    }
     ensure!(edited_units <= units.len(), "modified XML grew");
     let closing = edited
         .rfind("</Props>")
@@ -80,6 +110,10 @@ fn patch_xml(bytes: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn prepare(dir: &Path) -> Result<Vec<u8>> {
+    prepare_font(dir, "Kanit")
+}
+
+fn prepare_font(dir: &Path, font: &str) -> Result<Vec<u8>> {
     let idx = index::Index::parse(
         &std::fs::read(dir.join("_.index.bin")).context("reading bundle index")?,
     )?;
@@ -105,7 +139,7 @@ fn prepare(dir: &Path) -> Result<Vec<u8>> {
         .get(start..end)
         .context("settings out of bounds")?
         .to_vec();
-    let patched_xml = patch_xml(&bytes)?;
+    let patched_xml = patch_xml(&bytes, font)?;
     contents[start..end].copy_from_slice(&patched_xml);
 
     let gran = header.granularity as usize;
@@ -155,7 +189,7 @@ fn prepare(dir: &Path) -> Result<Vec<u8>> {
         idx.read_file(dir, SETTINGS)? == bytes,
         "index extraction mismatch"
     );
-    println!("Prepared {EXPECTED_CHANGES} Kanit definitions in blocks {first}..={last}.");
+    println!("Prepared {EXPECTED_CHANGES} {font} definitions in blocks {first}..={last}.");
     Ok(result)
 }
 
@@ -163,20 +197,29 @@ fn main() -> Result<()> {
     let mut args = std::env::args_os();
     let program = args.next().unwrap_or_default();
     let usage = format!(
-        "usage: {} [BUNDLES2_DIRECTORY OUTPUT_BUNDLE]\n\
+        "usage: {} [--font FAMILY] BUNDLES2_DIRECTORY OUTPUT_BUNDLE\n\
          With no arguments, find a Steam installation and patch it with a backup.",
         Path::new(&program).display()
     );
-    let Some(dir) = args.next() else {
+    let Some(first) = args.next() else {
         return auto::run();
     };
-    if dir == "--help" || dir == "-h" {
+    if first == "--help" || first == "-h" {
         println!("{usage}");
         return Ok(());
     }
+    let (font, dir) = if first == "--font" {
+        let font = args.next().context(usage.clone())?;
+        let font = font
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("font name is not UTF-8"))?;
+        (font, args.next().context(usage.clone())?)
+    } else {
+        ("Kanit".to_owned(), first)
+    };
     let output = args.next().context(usage.clone())?;
     ensure!(args.next().is_none(), "{usage}");
-    let result = prepare(Path::new(&dir))?;
+    let result = prepare_font(Path::new(&dir), &font)?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -222,7 +265,7 @@ mod tests {
             "<Other typeface=\"Fontin\" />\r\n"
         );
         let original = encode(&xml);
-        let patched = patch_xml(&original).unwrap();
+        let patched = patch_xml(&original, "Kanit").unwrap();
         let expected = xml
             .replace(line, &line.replace("Fontin", "Kanit"))
             .replace(smallcaps, &smallcaps.replace("Fontin Smallcaps", "Kanit"));
@@ -240,12 +283,48 @@ mod tests {
 
     #[test]
     fn rejects_unexpected_or_already_patched_settings() {
-        assert!(patch_xml(&encode("<Props><Font typeface=\"Fontin\" /></Props>")).is_err());
-        assert!(patch_xml(b"not UTF-16").is_err());
+        assert!(
+            patch_xml(
+                &encode("<Props><Font typeface=\"Fontin\" /></Props>"),
+                "Kanit"
+            )
+            .is_err()
+        );
+        assert!(patch_xml(b"not UTF-16", "Kanit").is_err());
         let xml = format!(
             "<Props>\n{}</Props>",
             "<Font typeface=\"Kanit\" />\n".repeat(63)
         );
-        assert!(patch_xml(&encode(&xml)).unwrap_err().is::<AppearsPatched>());
+        assert!(
+            patch_xml(&encode(&xml), "Kanit")
+                .unwrap_err()
+                .is::<AppearsPatched>()
+        );
+    }
+
+    #[test]
+    fn replaces_kanit_with_longer_font_without_changing_xml_size() {
+        let xml = format!(
+            "<Props>\n{}</Props>",
+            "        <Font typeface=\"Kanit\" />\n".repeat(63)
+        );
+        let original = encode(&xml);
+        let patched = patch_xml(&original, "Courier New").unwrap();
+        assert_eq!(patched.len(), original.len());
+        assert_eq!(
+            decode(&patched).matches("typeface=\"Courier New\"").count(),
+            63
+        );
+        assert!(!decode(&patched).contains("typeface=\"Kanit\""));
+    }
+
+    #[test]
+    fn rejects_invalid_font_names_and_insufficient_space() {
+        let xml = format!(
+            "<Props>\n{}</Props>",
+            "<Font typeface=\"Kanit\" />\n".repeat(63)
+        );
+        assert!(patch_xml(&encode(&xml), "Bad\"Font").is_err());
+        assert!(patch_xml(&encode(&xml), "Courier New").is_err());
     }
 }

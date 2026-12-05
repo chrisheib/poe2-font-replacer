@@ -100,6 +100,12 @@ your game installation:
 ./target/release/poe2-font "$BUNDLES" "$PATCHED"
 ```
 
+For an experimental system-font test, add `--font "Courier New"` before the
+two paths. The font must be available to the game, and successful preparation
+does not guarantee that the game will load it. This mode can replace either
+the original Fontin definitions or an existing Kanit patch. It still preserves
+the XML length; names that cannot fit are rejected.
+
 If preparation fails, do not install an existing output; investigate the
 error and use a new output path. On success, check that the original bundle
 has not changed since the backup, then install the newly prepared file:
