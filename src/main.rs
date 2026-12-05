@@ -1,6 +1,7 @@
 mod auto;
 #[allow(dead_code)]
 mod bundle;
+mod font;
 mod hash;
 #[allow(dead_code)]
 mod index;
@@ -11,6 +12,8 @@ use std::path::Path;
 
 const SETTINGS: &str = "metadata/ui/uisettings.xml";
 const UI_BUNDLE: &str = "Folders/metadata/ui";
+const FONT_ASSET: &str = "art/2dart/fonts/kanit-regular.ttf";
+const FONT_BUNDLE: &str = "Folders/art/2dart/installer";
 const EXPECTED_CHANGES: usize = 63;
 
 #[derive(Debug)]
@@ -129,19 +132,39 @@ fn prepare_font(dir: &Path, font: &str) -> Result<Vec<u8>> {
     );
     let original = std::fs::read(dir.join(format!("{bundle_name}.bundle.bin")))
         .context("reading UI bundle")?;
-    let header = bundle::BundleHeader::parse(&original)?;
-    let mut contents = bundle::decompress(&original)?;
     let start = record.offset as usize;
     let end = start
         .checked_add(record.size as usize)
         .context("record overflow")?;
-    let bytes = contents
-        .get(start..end)
-        .context("settings out of bounds")?
-        .to_vec();
+    let bytes = idx.read_file(dir, SETTINGS)?;
     let patched_xml = patch_xml(&bytes, font)?;
-    contents[start..end].copy_from_slice(&patched_xml);
+    let result = replace_bundle_record(&original, start, end, &bytes, &patched_xml)?;
+    ensure!(
+        idx.read_file(dir, SETTINGS)? == bytes,
+        "index extraction mismatch"
+    );
+    println!("Prepared {EXPECTED_CHANGES} {font} definitions.");
+    Ok(result)
+}
 
+fn replace_bundle_record(
+    original: &[u8],
+    start: usize,
+    end: usize,
+    expected: &[u8],
+    replacement: &[u8],
+) -> Result<Vec<u8>> {
+    ensure!(
+        start < end && end - start == expected.len() && expected.len() == replacement.len(),
+        "invalid replacement record size"
+    );
+    let header = bundle::BundleHeader::parse(original)?;
+    let mut contents = bundle::decompress(original)?;
+    let slot = contents
+        .get_mut(start..end)
+        .context("record out of bounds")?;
+    ensure!(slot == expected, "index extraction mismatch");
+    slot.copy_from_slice(replacement);
     let gran = header.granularity as usize;
     let first = start / gran;
     let last = (end - 1) / gran;
@@ -185,19 +208,66 @@ fn prepare_font(dir: &Path, font: &str) -> Result<Vec<u8>> {
         bundle::decompress(&result)? == contents,
         "round-trip verification failed"
     );
-    ensure!(
-        idx.read_file(dir, SETTINGS)? == bytes,
-        "index extraction mismatch"
-    );
-    println!("Prepared {EXPECTED_CHANGES} {font} definitions in blocks {first}..={last}.");
     Ok(result)
+}
+
+fn prepare_bundled_font(dir: &Path, font_path: &Path) -> Result<Vec<u8>> {
+    let idx = index::Index::parse(
+        &std::fs::read(dir.join("_.index.bin")).context("reading bundle index")?,
+    )?;
+    let record = idx
+        .paths
+        .get(FONT_ASSET)
+        .context("Kanit font asset missing")?;
+    let bundle_name = &idx
+        .bundles
+        .get(record.bundle as usize)
+        .context("invalid font bundle")?
+        .name;
+    ensure!(
+        bundle_name == FONT_BUNDLE,
+        "unexpected font bundle: {bundle_name}"
+    );
+    let bundle_path = dir.join(format!("{bundle_name}.bundle.bin"));
+    let original = std::fs::read(&bundle_path).context("reading font bundle")?;
+    let expected = idx.read_file(dir, FONT_ASSET)?;
+    let font_data = std::fs::read(font_path)
+        .with_context(|| format!("reading font {}", font_path.display()))?;
+    let replacement = font::rename_regular(&font_data)?;
+    let font_size = replacement.len();
+    let replacement = pad_font(replacement, expected.len())?;
+    let start = record.offset as usize;
+    let end = start
+        .checked_add(record.size as usize)
+        .context("font record overflow")?;
+    let result = replace_bundle_record(&original, start, end, &expected, &replacement)?;
+    ensure!(
+        std::fs::read(&bundle_path)? == original,
+        "font bundle changed while preparing"
+    );
+    println!(
+        "Prepared {font_size}-byte font in {}-byte Kanit regular asset.",
+        expected.len()
+    );
+    Ok(result)
+}
+
+fn pad_font(mut replacement: Vec<u8>, slot_size: usize) -> Result<Vec<u8>> {
+    ensure!(
+        !replacement.is_empty() && replacement.len() <= slot_size,
+        "renamed font is {} bytes but the asset slot is only {} bytes",
+        replacement.len(),
+        slot_size
+    );
+    replacement.resize(slot_size, 0);
+    Ok(replacement)
 }
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os();
     let program = args.next().unwrap_or_default();
     let usage = format!(
-        "usage: {} [--font FAMILY] BUNDLES2_DIRECTORY OUTPUT_BUNDLE\n\
+        "usage: {} [--font FAMILY | --font-file TTF] BUNDLES2_DIRECTORY OUTPUT_BUNDLE\n\
          With no arguments, find a Steam installation and patch it with a backup.",
         Path::new(&program).display()
     );
@@ -208,18 +278,26 @@ fn main() -> Result<()> {
         println!("{usage}");
         return Ok(());
     }
+    let mut font_file = None;
     let (font, dir) = if first == "--font" {
         let font = args.next().context(usage.clone())?;
         let font = font
             .into_string()
             .map_err(|_| anyhow::anyhow!("font name is not UTF-8"))?;
         (font, args.next().context(usage.clone())?)
+    } else if first == "--font-file" {
+        font_file = Some(args.next().context(usage.clone())?);
+        ("Kanit".to_owned(), args.next().context(usage.clone())?)
     } else {
         ("Kanit".to_owned(), first)
     };
     let output = args.next().context(usage.clone())?;
     ensure!(args.next().is_none(), "{usage}");
-    let result = prepare_font(Path::new(&dir), &font)?;
+    let result = if let Some(path) = font_file {
+        prepare_bundled_font(Path::new(&dir), Path::new(&path))?
+    } else {
+        prepare_font(Path::new(&dir), &font)?
+    };
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -326,5 +404,18 @@ mod tests {
         );
         assert!(patch_xml(&encode(&xml), "Bad\"Font").is_err());
         assert!(patch_xml(&encode(&xml), "Courier New").is_err());
+    }
+
+    #[test]
+    fn pads_fonts_and_rejects_empty_or_oversized_replacements() {
+        assert_eq!(pad_font(vec![1, 2], 4).unwrap(), vec![1, 2, 0, 0]);
+        assert!(pad_font(vec![], 4).is_err());
+        assert!(pad_font(vec![1; 5], 4).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_bundle_record_sizes_before_decoding() {
+        assert!(replace_bundle_record(&[], 3, 3, &[], &[]).is_err());
+        assert!(replace_bundle_record(&[], 1, 3, &[1, 2], &[1]).is_err());
     }
 }

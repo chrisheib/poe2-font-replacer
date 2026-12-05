@@ -10,3 +10,4 @@ readme = "README.md"
 [dependencies]
 anyhow = "1"
 oozextract = "0.5.7"
+write-fonts = { version = "0.56", features = ["read"] }

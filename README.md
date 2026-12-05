@@ -1,9 +1,12 @@
 # poe2-font
 
 Prepare a replacement Path of Exile 2 UI bundle using the game's bundled
-Kanit typeface instead of Fontin. This was visually tested on patch 0.5.2 on
-NixOS with Proton. It does not modify the executable, and this repository
-contains no game assets.
+Kanit typeface instead of Fontin. An experimental mode also replaces Kanit's
+regular font asset with a user-supplied TrueType font. The Kanit UI patch and
+a prototype font-asset replacement were visually tested on patch 0.5.2 on
+NixOS with Proton; the integrated font-asset mode has not yet been tested
+in-game. Neither modifies the executable, and this repository contains no
+game assets.
 
 **Risk:** This modifies a game asset. Grinding Gear Games has
 [stated that modifying game files breaches its terms](https://www.pathofexile.com/forum/view-thread/3450227);
@@ -100,11 +103,10 @@ your game installation:
 ./target/release/poe2-font "$BUNDLES" "$PATCHED"
 ```
 
-For an experimental system-font test, add `--font "Courier New"` before the
-two paths. The font must be available to the game, and successful preparation
-does not guarantee that the game will load it. This mode can replace either
-the original Fontin definitions or an existing Kanit patch. It still preserves
-the XML length; names that cannot fit are rejected.
+The experimental `--font FAMILY` option changes only the UI font name. A font
+installed in Proton is not necessarily available to the game: in our test,
+`--font "Courier New"` fell back to another font and rendered spaces incorrectly.
+Use the bundled-font mode below to reproduce the successful replacement test.
 
 If preparation fails, do not install an existing output; investigate the
 error and use a new output path. On success, check that the original bundle
@@ -137,6 +139,61 @@ fi
 Never restore an old backup over an updated game. If the files no longer
 match, use Steam's file verification to restore the current official files;
 verification can also replace other modified game files.
+
+## Experimental bundled-font replacement
+
+This mode prepares a replacement for `Kanit-Regular.ttf` in the game's font
+bundle; it does not install it or change the UI bundle. First install the Kanit
+UI patch above. Only regular text is replaced; bold and italic continue to use
+the bundled Kanit styles. Other game text using Kanit regular may also change.
+
+Use a regular single-face TrueType `.ttf` file that you are allowed to modify
+for this purpose. The tool renames its internal family to Kanit and preserves
+other font tables. It rejects signed fonts, collections, missing space glyphs,
+and fonts too large for the existing asset slot. Font size, glyph coverage,
+licensing and game compatibility vary; a successfully prepared bundle is not
+proof that a font will work in-game. The tested Courier New file was Proton's
+Wine-provided font, not Microsoft's font.
+
+Close the game and ensure Steam is not updating it. Use the `BUNDLES` and
+`WORK` variables from manual preparation above and select your font:
+
+```sh
+FONT="/path/to/regular-font.ttf"
+FONT_BUNDLE="$BUNDLES/Folders/art/2dart/installer.bundle.bin"
+FONT_BACKUP="$WORK/installer.before-font.bundle.bin"
+FONT_PATCHED="$WORK/installer.custom-font.bundle.bin"
+cp --no-clobber -- "$FONT_BUNDLE" "$FONT_BACKUP"
+cmp -- "$FONT_BACKUP" "$FONT_BUNDLE"
+./target/release/poe2-font --font-file "$FONT" "$BUNDLES" "$FONT_PATCHED"
+```
+
+The backup captures whatever is currently installed, which might already be
+modified. If either comparison or preparation fails, stop and do not install
+an existing output. After a successful preparation:
+
+```sh
+if cmp -s -- "$FONT_BACKUP" "$FONT_BUNDLE"; then
+  cp -- "$FONT_PATCHED" "$FONT_BUNDLE"
+else
+  echo "Font bundle changed since backup; not installing." >&2
+fi
+```
+
+To undo the font replacement, close the game and check that Steam is not
+updating it. Restore the backup only if the installed bundle still matches the
+prepared file:
+
+```sh
+if cmp -s -- "$FONT_PATCHED" "$FONT_BUNDLE"; then
+  cp -- "$FONT_BACKUP" "$FONT_BUNDLE"
+else
+  echo "Font bundle changed; refusing to restore an outdated backup." >&2
+fi
+```
+
+This rollback does not change the separate UI bundle. Never restore an old
+backup over an updated game; use Steam file verification instead.
 
 ## License and attribution
 
