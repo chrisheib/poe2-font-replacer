@@ -8,6 +8,9 @@ NixOS with Proton; the integrated font-asset mode has not yet been tested
 in-game. Neither modifies the executable, and this repository contains no
 game assets.
 
+<img width="2560" height="1440" alt="image" src="https://github.com/user-attachments/assets/28194b8f-aa9c-4dcc-9ac2-a0c895ddfd53" />
+
+
 **Risk:** This modifies a game asset. Grinding Gear Games has
 [stated that modifying game files breaches its terms](https://www.pathofexile.com/forum/view-thread/3450227);
 using it may put your account at risk. Proceed at your own discretion.
